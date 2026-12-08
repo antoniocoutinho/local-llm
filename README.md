@@ -10,9 +10,16 @@ This project sets up a local Large Language Model (LLM) environment using **Olla
 
 In this configuration:
 
-- **Ollama** has no internet access. Even if it wanted to "leak" data, it has no exit route (gateway).
-- The **Interface (Open WebUI)** acts as a bridge. It receives your commands via the browser and passes them to Ollama on the isolated network.
-- Your code leaves your browser -> enters Open WebUI -> goes to Ollama. From there, it has nowhere to go.
+- **Ollama** and **Open WebUI** are both attached only to `isolated-network`, which is `internal: true` (no internet gateway). Neither can send anything out, even if it wanted to.
+- A small **nginx gateway** is the only container on a host-facing network. It publishes `127.0.0.1:3000` (Open WebUI) and `127.0.0.1:11434` (Ollama API) and only forwards your requests inward (`nginx/default.conf`). It is needed because Docker does not publish ports for containers that are only on an internal network.
+- Open WebUI also runs with `OFFLINE_MODE`, `HF_HUB_OFFLINE` and telemetry disabled, so it does not even try to reach the internet.
+- Your code leaves your browser or VS Code -> gateway -> Open WebUI / Ollama. From there, it has nowhere to go.
+
+To verify the isolation, both of these should fail (time out):
+```bash
+docker exec ollama bash -c "timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' && echo REACHABLE || echo blocked"
+docker exec open-webui bash -c "timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' && echo REACHABLE || echo blocked"
+```
 
 ### Architecture Diagram
 
@@ -24,13 +31,18 @@ flowchart TD
     end
 
     subgraph Docker ["Docker Environment"]
-        WebUI["Open WebUI"]
-        Ollama["Ollama"]
+        Gateway["nginx gateway"]
+        subgraph Isolated ["isolated-network (internal, no internet)"]
+            WebUI["Open WebUI"]
+            Ollama["Ollama"]
+        end
     end
 
-    Browser -- "http://localhost:3000" --> WebUI
-    VSCode -- "http://localhost:11434" --> Ollama
-    WebUI -- "isolated-network" --> Ollama
+    Browser -- "http://localhost:3000" --> Gateway
+    VSCode -- "http://localhost:11434" --> Gateway
+    Gateway --> WebUI
+    Gateway --> Ollama
+    WebUI --> Ollama
 ```
 
 ## Getting Started
@@ -42,7 +54,7 @@ docker compose up -d
 ```
 
 ### 2. Download a Model
-In order to download this model the line `isolated-network: internal: true` should be COMMENTED, after download the model UNCOMMENT and `docker compose up -d`
+Ollama cannot download models while isolated. To download one: comment out `internal: true` in `docker-compose.yml`, run `docker compose down && docker compose up -d`, pull the model, then uncomment it and run `docker compose down && docker compose up -d` again. (`down` is needed because Docker can't change an existing network's `internal` setting.)
 To run a model (e.g., `qwen2.5-coder:3b`, recommended for VRAM < 4GB):
 ```bash
 docker exec -it ollama ollama run qwen2.5-coder:3b
